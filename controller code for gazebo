@@ -1,1 +1,140 @@
+import os
+import time
 
+os.environ["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
+
+import pygame
+from gz.transport import Node
+from gz.msgs.double_pb2 import Double
+
+# Controller settings
+MAX_THRUST = 25.0
+MAX_YAW = 0.17
+MAX_PITCH = 0.17
+DEADZONE = 0.15
+UPDATE_RATE = 100
+
+# Direction settings
+THRUST_DIRECTION = 1
+YAW_DIRECTION = 1
+PITCH_DIRECTION = 1
+
+# Initialize PS4 controller
+pygame.init()
+pygame.joystick.init()
+
+if pygame.joystick.get_count() == 0:
+    raise SystemExit("PS4 controller not detected")
+
+ps4 = pygame.joystick.Joystick(0)
+ps4.init()
+
+# Initialize Gazebo Transport
+node = Node()
+
+# Gazebo publishers
+thrust_pub = node.advertise(
+    "/model/tethys/joint/propeller_joint/cmd_thrust",
+    Double
+)
+
+yaw_pub = node.advertise(
+    "/model/tethys/joint/vertical_fins_joint/0/cmd_pos",
+    Double
+)
+
+pitch_pub = node.advertise(
+    "/model/tethys/joint/horizontal_fins_joint/0/cmd_pos",
+    Double
+)
+
+# Initialize messages
+thrust_msg = Double()
+yaw_msg = Double()
+pitch_msg = Double()
+
+clock = pygame.time.Clock()
+
+
+def deadzone(value):
+    if abs(value) < DEADZONE:
+        return 0.0
+    return value
+
+
+def send_commands(thrust, yaw, pitch):
+
+    thrust_msg.data = thrust
+    yaw_msg.data = yaw
+    pitch_msg.data = pitch
+
+    thrust_pub.publish(thrust_msg)
+    yaw_pub.publish(yaw_msg)
+    pitch_pub.publish(pitch_msg)
+
+
+print("Connected:", ps4.get_name())
+print("Gazebo submarine controller ready")
+print("Update rate:", UPDATE_RATE, "Hz")
+
+time.sleep(1)
+
+frame = 0
+
+try:
+    while True:
+
+        events = pygame.event.get()
+
+        if any(e.type == pygame.JOYDEVICEREMOVED
+               for e in events):
+            print("\nController disconnected")
+            break
+
+        # Left thumbstick: propulsion
+        left_y = deadzone(ps4.get_axis(1))
+
+        # Right thumbstick: pitch
+        right_y = deadzone(ps4.get_axis(4))
+
+        # Normalize triggers from [-1, 1] to [0, 1]
+        l2 = (ps4.get_axis(2) + 1.0) / 2.0
+        r2 = (ps4.get_axis(5) + 1.0) / 2.0
+
+        # Calculate commands
+        thrust = left_y * MAX_THRUST * THRUST_DIRECTION
+
+        yaw = deadzone(r2 - l2) * MAX_YAW * YAW_DIRECTION   
+
+        pitch = right_y * MAX_PITCH * PITCH_DIRECTION
+
+        # Cross button: stop
+        if ps4.get_button(0):
+            thrust = 0.0
+            yaw = 0.0
+            pitch = 0.0
+
+        # Send commands directly to Gazebo
+        send_commands(thrust, yaw, pitch)
+
+        # Limit terminal output to reduce overhead
+        if frame % 12 == 0:
+            print(
+                f"Thrust: {thrust:7.2f} N | "
+                f"Yaw: {yaw:6.2f} rad | "
+                f"Pitch: {pitch:6.2f} rad | "
+                f"Hz: {clock.get_fps():.1f}",
+                end="\r",
+                flush=True
+            )
+
+        frame += 1
+        clock.tick(UPDATE_RATE)
+
+except KeyboardInterrupt:
+    print("\nController stopped")
+
+finally:
+    send_commands(0.0, 0.0, 0.0)
+    time.sleep(0.1)
+    pygame.quit()
